@@ -1,6 +1,10 @@
 import pandas as pd
+import pytest
 
-from model_utils import FEATURES, predict_accounts, train_and_evaluate
+from model_utils import (
+    FEATURES, explain_prediction, normalise_prediction_frame,
+    predict_accounts, train_and_evaluate,
+)
 
 
 def make_demo_data(n=120):
@@ -23,11 +27,15 @@ def make_demo_data(n=120):
     return pd.DataFrame(rows)
 
 
-def test_training_produces_metrics_and_models():
+def test_training_produces_metrics_curves_and_models():
     result = train_and_evaluate(make_demo_data())
     assert set(result.models) == {"Logistic Regression", "Random Forest"}
     assert len(result.metrics) == 2
     assert result.row_count == 120
+    assert {"ROC-AUC (bot)", "Average precision (bot)", "MCC"}.issubset(result.metrics.columns)
+    assert set(result.roc_curves) == set(result.models)
+    assert set(result.pr_curves) == set(result.models)
+    assert len(result.feature_importance) == len(FEATURES)
 
 
 def test_prediction_returns_class_and_score():
@@ -38,9 +46,31 @@ def test_prediction_returns_class_and_score():
     assert 0 <= output.iloc[0]["Оценка модели для класса bot, %"] <= 100
 
 
-def test_prediction_accepts_string_boolean_values():
-    from model_utils import normalise_prediction_frame
+def test_prediction_threshold_changes_classification():
+    result = train_and_evaluate(make_demo_data())
+    account = make_demo_data().iloc[[0]][FEATURES]
+    strict = predict_accounts(result.models["Random Forest"], account, threshold=0.99)
+    if strict.iloc[0]["Оценка модели для класса bot, %"] < 99:
+        assert strict.iloc[0]["Результат модели"] == "Человек"
 
+
+def test_prediction_rejects_invalid_threshold():
+    result = train_and_evaluate(make_demo_data())
+    account = make_demo_data().iloc[[0]][FEATURES]
+    with pytest.raises(ValueError, match="Порог"):
+        predict_accounts(result.models["Random Forest"], account, threshold=1.5)
+
+
+def test_explanation_returns_all_features_and_impact():
+    data = make_demo_data()
+    result = train_and_evaluate(data)
+    account = data.iloc[[0]][FEATURES]
+    explanation = explain_prediction(result.models["Random Forest"], account, data)
+    assert len(explanation) == len(FEATURES)
+    assert "Изменение оценки, п.п." in explanation.columns
+
+
+def test_prediction_accepts_string_boolean_values():
     row = {feature: 0 for feature in FEATURES}
     for key in ["default_profile", "default_profile_image", "geo_enabled", "verified"]:
         row[key] = "false"
@@ -49,8 +79,5 @@ def test_prediction_accepts_string_boolean_values():
 
 
 def test_prediction_rejects_csv_without_required_columns():
-    import pytest
-    from model_utils import normalise_prediction_frame
-
     with pytest.raises(ValueError, match="не хватает столбцов"):
         normalise_prediction_frame(pd.DataFrame([{"followers_count": 12}]))
